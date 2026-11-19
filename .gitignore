@@ -1,2 +1,7 @@
+node_modules/
+# The global ~/.ignore-git ignores these, but the plugin needs them to install jsonc-parser.
+!/package.json
+!/bun.lock
+
 # CocoIndex Code (ccc)
 /.cocoindex_code/

@@ -1,0 +1,14 @@
+{
+  "name": "opencode-supernudge",
+  "private": true,
+  "type": "module",
+  "main": "index.ts",
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
+  },
+  "devDependencies": {
+    "@opencode-ai/plugin": "^1.19.5",
+    "@opencode-ai/sdk": "^1.19.5",
+    "@types/node": "^24.0.0"
+  }
+}
