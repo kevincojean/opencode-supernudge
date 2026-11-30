@@ -260,6 +260,7 @@ const plugin: Plugin = async (input, options) => {
     : DEFAULT_CONFIG_PATH
 
   const counters = new Map<string, number[]>()
+  const warnedSessions = new Set<string>()
 
   const subAgentInjector = new SubAgentMessageInjector(() => getMergedNudge(configPath, baseDir, client).prompts, client)
 
@@ -278,6 +279,22 @@ const plugin: Plugin = async (input, options) => {
     "chat.message": async (input, output) => {
       const { prompts: resolvedPrompts, prefix, suffix, separator } = getMergedNudge(configPath, baseDir, client)
       if (resolvedPrompts.length === 0) return
+
+      if (!warnedSessions.has(input.sessionID) && resolvedPrompts.some(p => p["nudge.visible"] === false)) {
+        warnedSessions.add(input.sessionID)
+        // Advisory toast: a failing UI call must never block message delivery.
+        try {
+          client.tui.showToast({
+            body: {
+              title: "SuperNudge",
+              message: "Invisible nudges (nudge.visible=false) change earlier messages between turns. opencode-claude-code-plugin then replays the whole conversation, which costs extra cache writes on paid usage.",
+              variant: "warning"
+            }
+          })
+        } catch {
+          // Toast unavailable (e.g. no TUI attached); injection continues.
+        }
+      }
 
       let promptCounts = counters.get(input.sessionID)
       if (!promptCounts || promptCounts.length !== resolvedPrompts.length) {

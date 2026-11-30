@@ -2038,6 +2038,134 @@ test(
 )
 
 test(
+  "given nudge.visible false, when chat.message fires twice for the same session, then exactly one warning toast is shown",
+  async () => {
+    const promptPath = createTempPrompts("NUDGE")
+    const configPath = writeConfigFile({
+      prompts: [promptPath],
+      "nudge.visible": false,
+    })
+
+    const toastCalls: Array<{ title: string; message: string; variant: string }> = []
+    const mockClient = {
+      tui: {
+        showToast: (params: { body: { title: string; message: string; variant: string } }) => {
+          toastCalls.push(params.body)
+        },
+      },
+    } as unknown as PluginInput["client"]
+
+    const plugin = await loadPlugin()
+    const hooks = await plugin({ ...stubInput(), client: mockClient }, { configPath })
+
+    const chatMessage = hooks["chat.message"]!
+    for (let turn = 0; turn < 2; turn++) {
+      const output = {
+        message: emptyMessage(),
+        parts: [emptyTextPart("hello")],
+      }
+      await chatMessage(
+        { sessionID: "s1", message: output.message, parts: output.parts } as unknown as Parameters<typeof chatMessage>[0],
+        output as unknown as Parameters<typeof chatMessage>[1],
+      )
+    }
+
+    const warnings = toastCalls.filter(t => t.variant === "warning")
+    assert.strictEqual(
+      warnings.length,
+      1,
+      `nudge.visible=false must warn exactly once per session, got ${warnings.length} warning toasts: ${JSON.stringify(toastCalls)}`,
+    )
+    assert.strictEqual(warnings[0]!.title, "SuperNudge", `warning toast title must be SuperNudge, got: ${warnings[0]!.title}`)
+    assert.ok(
+      warnings[0]!.message.includes("nudge.visible"),
+      `warning toast must mention nudge.visible, got: ${warnings[0]!.message}`,
+    )
+  },
+)
+
+test(
+  "given default config with nudge.visible true, when chat.message fires, then no warning toast is shown",
+  async () => {
+    const promptPath = createTempPrompts("NUDGE")
+    const configPath = writeConfigFile({
+      prompts: [promptPath],
+    })
+
+    const toastCalls: Array<{ title: string; message: string; variant: string }> = []
+    const mockClient = {
+      tui: {
+        showToast: (params: { body: { title: string; message: string; variant: string } }) => {
+          toastCalls.push(params.body)
+        },
+      },
+    } as unknown as PluginInput["client"]
+
+    const plugin = await loadPlugin()
+    const hooks = await plugin({ ...stubInput(), client: mockClient }, { configPath })
+
+    const chatMessage = hooks["chat.message"]!
+    const output = {
+      message: emptyMessage(),
+      parts: [emptyTextPart("hello")],
+    }
+    await chatMessage(
+      { sessionID: "s1", message: output.message, parts: output.parts } as unknown as Parameters<typeof chatMessage>[0],
+      output as unknown as Parameters<typeof chatMessage>[1],
+    )
+
+    const warnings = toastCalls.filter(t => t.variant === "warning")
+    assert.strictEqual(
+      warnings.length,
+      0,
+      `visible nudges must not warn, got ${warnings.length} warning toasts: ${JSON.stringify(toastCalls)}`,
+    )
+  },
+)
+
+test(
+  "given nudge.visible false, when chat.message fires for two different sessions, then one warning toast is shown per session",
+  async () => {
+    const promptPath = createTempPrompts("NUDGE")
+    const configPath = writeConfigFile({
+      prompts: [promptPath],
+      "nudge.visible": false,
+    })
+
+    const toastCalls: Array<{ title: string; message: string; variant: string }> = []
+    const mockClient = {
+      tui: {
+        showToast: (params: { body: { title: string; message: string; variant: string } }) => {
+          toastCalls.push(params.body)
+        },
+      },
+    } as unknown as PluginInput["client"]
+
+    const plugin = await loadPlugin()
+    const hooks = await plugin({ ...stubInput(), client: mockClient }, { configPath })
+
+    const chatMessage = hooks["chat.message"]!
+    for (const sessionID of ["s1", "s2"]) {
+      const output = {
+        message: emptyMessage(),
+        parts: [emptyTextPart("hello")],
+      }
+      await chatMessage(
+        { sessionID, message: output.message, parts: output.parts } as unknown as Parameters<typeof chatMessage>[0],
+        output as unknown as Parameters<typeof chatMessage>[1],
+      )
+    }
+
+    const warnings = toastCalls.filter(t => t.variant === "warning")
+    assert.strictEqual(
+      warnings.length,
+      2,
+      `nudge.visible=false must warn once for each session, got ${warnings.length} warning toasts: ${JSON.stringify(toastCalls)}`,
+    )
+  },
+)
+
+test(
   "given config with nudge.visible and nudge.visibleMarker defaults absent plus per-prompt overrides, when chat.message fires, then defaults are preserved and injection still happens",
   async () => {
     const mod = await import("../main/index.ts")
