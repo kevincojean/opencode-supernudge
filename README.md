@@ -136,6 +136,7 @@ When enabled, the plugin looks for a local config file. If found and valid, the 
 | `injection.subagentResetOnCompaction` | NO |
 | `currentWorkingDirectory.configFilePath` | NO |
 | `currentWorkingDirectory.configEnabled` | NO |
+| `agents.included` | NO |
 
 Example local config:
 ```jsonc
@@ -299,6 +300,7 @@ Both keys are overridable per-prompt. Both are no-ops for the system-prompt and 
 | `nudge.visibleMarker` | `boolean` | `true` | Emit `wrapper.prefix`/`wrapper.suffix` around each nudge block. When `false`, the wrapper is suppressed even if the strings are non-empty. |
 | `injection.skipFirstMessageBelowChars` | `number` | `3` | Skip injection when user message length `<=` this threshold. |
 | `injection.skipOnRegexMatch` | `string[]` | `[]` | Skip injection if message text matches any regex. |
+| `agents.included` | `string[]` | `["*"]` | Supernudge will only affect the listed agents by name. `"*"` means all agents and is the default. Exact, case-sensitive match, no globs. `[]` means no agent. |
 | `injection.subagentInterval` | `number` | `1` | Inject every Nth autonomous turn. `1` = every turn. `2` = 1st, skip 2nd, inject 3rd. |
 | `injection.subagentAlwaysOnFirst` | `boolean` | `true` | Force inject on first autonomous turn regardless of interval. |
 | `injection.subagentResetOnCompaction` | `boolean` | `true` | Reset autonomous counter to 0 when compaction fires. |

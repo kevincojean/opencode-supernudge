@@ -7,6 +7,7 @@ import path from "node:path"
 import { SubAgentMessageInjector } from "./injectors/sub-agent-message-injector.ts"
 import { shouldSkipOnRegex } from "./injectors/regex-skip.ts"
 import type { NormalMessageDelivery } from "./turn-bound-injector.ts"
+import { ALL_AGENTS, isAgentIncluded } from "./agent-filter.ts"
 
 type Position = "start" | "end"
 
@@ -39,6 +40,7 @@ type PromptEntry = string | ({ path: string } & Partial<PromptConfig>)
 
 type Config = PromptConfig & {
   "prompts": PromptEntry[],
+  "agents.included": string[],
   "currentWorkingDirectory.configFilePath": string,
   "currentWorkingDirectory.configEnabled": boolean
 }
@@ -69,6 +71,7 @@ export const DEFAULTS: Config = {
   "injection.subagentAlwaysOnFirst": true,
   "injection.subagentResetOnCompaction": true,
   "injection.skipOnRegexMatch": [],
+  "agents.included": [ALL_AGENTS],
   "currentWorkingDirectory.configFilePath": "./.opencode/com.kevincojean.opencode-supernudge/supernudge-configuration.jsonc",
   "currentWorkingDirectory.configEnabled": true,
 }
@@ -171,7 +174,26 @@ function resolvePrompts(
   return result
 }
 
-function getMergedNudge(globalConfigPath: string, baseDir: string, client: PluginInput["client"]): { prompts: ResolvedPrompt[]; prefix: string; suffix: string; separator: string } {
+// Each client gets its own set, so one toast per distinct message per plugin instance.
+const reportedConfigErrors = new WeakMap<object, Set<string>>()
+
+function readAgentsIncluded(value: unknown, client: PluginInput["client"]): string[] {
+  if (Array.isArray(value) && value.every(v => typeof v === "string")) return value
+  const message = `"agents.included" must be an array of strings. Using ["${ALL_AGENTS}"] instead.`
+  const seen = reportedConfigErrors.get(client) ?? new Set<string>()
+  reportedConfigErrors.set(client, seen)
+  if (!seen.has(message)) {
+    seen.add(message)
+    try {
+      client.tui.showToast({ body: { title: "SuperNudge", message, variant: "error" } })
+    } catch {
+      // Toast unavailable (e.g. no TUI attached); the fallback still applies.
+    }
+  }
+  return [ALL_AGENTS]
+}
+
+function getMergedNudge(globalConfigPath: string, baseDir: string, client: PluginInput["client"]): { prompts: ResolvedPrompt[]; prefix: string; suffix: string; separator: string; agentsIncluded: string[] } {
   const globalConfig = loadConfig(globalConfigPath)
   let mergedConfig = globalConfig
 
@@ -183,12 +205,13 @@ function getMergedNudge(globalConfigPath: string, baseDir: string, client: Plugi
     }
   }
 
-  const { prompts, ...defaults } = mergedConfig
+  const { prompts, "agents.included": agentsIncluded, ...defaults } = mergedConfig
   return {
     prompts: resolvePrompts(prompts, defaults, baseDir),
     prefix: defaults["wrapper.prefix"],
     suffix: defaults["wrapper.suffix"],
     separator: defaults["nudge.separator"],
+    agentsIncluded: readAgentsIncluded(agentsIncluded, client),
   }
 }
 
@@ -262,7 +285,11 @@ const plugin: Plugin = async (input, options) => {
   const counters = new Map<string, number[]>()
   const warnedSessions = new Set<string>()
 
-  const subAgentInjector = new SubAgentMessageInjector(() => getMergedNudge(configPath, baseDir, client).prompts, client)
+  const subAgentInjector = new SubAgentMessageInjector(
+    () => getMergedNudge(configPath, baseDir, client).prompts,
+    client,
+    () => getMergedNudge(configPath, baseDir, client).agentsIncluded,
+  )
 
   subAgentInjector.setPrimaryInvisibleProvider((sessionID, messageText) => {
     const { prompts: resolvedPrompts, prefix, suffix, separator } = getMergedNudge(configPath, baseDir, client)
@@ -277,10 +304,14 @@ const plugin: Plugin = async (input, options) => {
   return {
     ...subAgentInjector.hooks(),
     "chat.message": async (input, output) => {
-      const { prompts: resolvedPrompts, prefix, suffix, separator } = getMergedNudge(configPath, baseDir, client)
+      const { prompts: resolvedPrompts, prefix, suffix, separator, agentsIncluded } = getMergedNudge(configPath, baseDir, client)
       if (resolvedPrompts.length === 0) return
 
-      if (!warnedSessions.has(input.sessionID) && resolvedPrompts.some(p => p["nudge.visible"] === false)) {
+      const agent = input.agent ?? output.message.agent
+      if (agent !== undefined) subAgentInjector.rememberAgent(input.sessionID, agent)
+      const included = isAgentIncluded(agentsIncluded, agent)
+
+      if (included && !warnedSessions.has(input.sessionID) && resolvedPrompts.some(p => p["nudge.visible"] === false)) {
         warnedSessions.add(input.sessionID)
         // Advisory toast: a failing UI call must never block message delivery.
         try {
@@ -303,6 +334,8 @@ const plugin: Plugin = async (input, options) => {
       for (let i = 0; i < promptCounts.length; i++) {
         promptCounts[i]++
       }
+      counters.set(input.sessionID, promptCounts)
+      if (!included) return
 
       const messageTextPart = output.parts.find(p => p.type === "text" && "text" in p) as { text: string } | undefined
       const deliveries = computeDeliveries(
@@ -315,7 +348,6 @@ const plugin: Plugin = async (input, options) => {
         suffix,
         separator,
       )
-      counters.set(input.sessionID, promptCounts)
 
       const target = output.parts.find(p => p.type === "text" && "text" in p) as { text: string } | undefined
       if (!target) return
@@ -328,8 +360,10 @@ const plugin: Plugin = async (input, options) => {
     },
     "experimental.chat.system.transform": async (input, output) => {
       if (input.sessionID) return
-      const { prompts: resolvedPrompts, prefix, suffix } = getMergedNudge(configPath, baseDir, client)
+      const { prompts: resolvedPrompts, prefix, suffix, agentsIncluded } = getMergedNudge(configPath, baseDir, client)
       if (resolvedPrompts.length === 0) return
+      // This hook gets no agent name, so only the "*" setting applies here.
+      if (!isAgentIncluded(agentsIncluded, undefined)) return
 
       const startPrompts: string[] = []
       const endPrompts: string[] = []
@@ -357,7 +391,7 @@ const plugin: Plugin = async (input, options) => {
       }
     },
     "experimental.session.compacting": async (input, output) => {
-      const { prompts: resolvedPrompts, prefix, suffix } = getMergedNudge(configPath, baseDir, client)
+      const { prompts: resolvedPrompts, prefix, suffix, agentsIncluded } = getMergedNudge(configPath, baseDir, client)
 
       subAgentInjector.resetOnCompaction(input.sessionID, resolvedPrompts)
 
@@ -369,6 +403,8 @@ const plugin: Plugin = async (input, options) => {
           }
         }
       }
+
+      if (!isAgentIncluded(agentsIncluded, subAgentInjector.agentFor(input.sessionID))) return
 
       const startPrompts: string[] = []
       const endPrompts: string[] = []

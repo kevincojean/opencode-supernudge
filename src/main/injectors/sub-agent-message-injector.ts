@@ -8,8 +8,18 @@ import type {
 } from "../turn-bound-injector.ts"
 import { shouldSkipOnRegex } from "./regex-skip.ts"
 import { createSyntheticTextPart, insertSyntheticPart } from "./synthetic-part.ts"
+import { isAgentIncluded } from "../agent-filter.ts"
 
 type TextPartTarget = { type: "text"; text: string; messageID?: string }
+
+// The agent that sent the latest user message. Subagent prompts are user messages too.
+function lastUserAgent(messages: { info: unknown }[]): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const info = messages[i].info as { role?: string; agent?: string }
+    if (info.role === "user") return info.agent
+  }
+  return undefined
+}
 
 function shouldInject(count: number, interval: number, alwaysOnFirst: boolean): boolean {
   if (interval <= 1) return true
@@ -28,16 +38,32 @@ function wrapString(content: string, prefix: string, suffix: string): string {
 export class SubAgentMessageInjector implements TurnBoundMessageInjector {
   private counters = new Map<string, number[]>()
   private primarySessions = new Set<string>()
+  private agentBySession = new Map<string, string>()
   private resolvePrompts: () => ResolvedAutonomousPrompt[]
+  private resolveAgentsIncluded: () => readonly string[]
   private client: PluginInput["client"] | undefined
   private primaryInvisibleProvider: PrimaryInvisibleProvider | undefined
 
   constructor(
     resolvePrompts: () => ResolvedAutonomousPrompt[],
-    client?: PluginInput["client"],
+    client: PluginInput["client"] | undefined,
+    resolveAgentsIncluded: () => readonly string[],
   ) {
     this.resolvePrompts = resolvePrompts
     this.client = client
+    this.resolveAgentsIncluded = resolveAgentsIncluded
+  }
+
+  rememberAgent(sessionID: string, agent: string): void {
+    this.agentBySession.set(sessionID, agent)
+  }
+
+  agentFor(sessionID: string): string | undefined {
+    return this.agentBySession.get(sessionID)
+  }
+
+  isIncluded(agent: string | undefined): boolean {
+    return isAgentIncluded(this.resolveAgentsIncluded(), agent)
   }
 
   setPrimaryInvisibleProvider(fn: PrimaryInvisibleProvider): void {
@@ -55,6 +81,7 @@ export class SubAgentMessageInjector implements TurnBoundMessageInjector {
   resetTurnCount(sessionID: string): void {
     this.counters.delete(sessionID)
     this.primarySessions.delete(sessionID)
+    this.agentBySession.delete(sessionID)
   }
 
   resetOnCompaction(sessionID: string, prompts: ResolvedAutonomousPrompt[]): void {
@@ -150,6 +177,10 @@ export class SubAgentMessageInjector implements TurnBoundMessageInjector {
         if (!sessionID) return
         const lastPartText = (lastPart as { text: string }).text
         const messageID = (lastMessage.info as { id?: string }).id ?? ""
+
+        const agent = lastUserAgent(output.messages)
+        if (agent !== undefined) this.rememberAgent(sessionID, agent)
+        if (!this.isIncluded(agent)) return
 
         const deliveries = this.primaryInvisibleProvider?.(sessionID, lastPartText) ?? []
         if (deliveries.length > 0) {
